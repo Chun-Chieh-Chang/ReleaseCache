@@ -1,6 +1,6 @@
 # ReleaseCache
 
-Windows 桌面應用：**一鍵釋放本機快取與記憶體空間，並可選擇性關閉背景程序**。設計原則是「先考慮風險」——所有動作都先掃描、分級、預覽，經你確認後才執行，且全程寫入審計日誌。另提供 PowerShell CLI（`cli\rc.ps1`），可用指令操作同一套功能。
+Windows 桌面應用：**一鍵釋放本機快取與記憶體空間，並可選擇性關閉背景程序**。設計原則是「先考慮風險」——所有動作都先掃描、分級、預覽，經你確認後才執行，且全程寫入審計日誌。另提供 PowerShell CLI（`cli\rc.ps1`）與本機瀏覽器介面（`cli\rc.ps1 ui`），可用指令或瀏覽器操作同一套功能，完全不需要封裝的 `ReleaseCache.exe`，避開 EDR／SentinelOne 對執行檔的阻擋。
 
 > 核心立場：可用記憶體「數字變大」不等於電腦變快。ReleaseCache 不假裝是優化神器，所有可能造成反效果的動作都會在 UI 與確認視窗中如實標示。
 
@@ -14,12 +14,29 @@ git clone https://github.com/Chun-Chieh-Chang/ReleaseCache.git
 cd ReleaseCache
 npm install        # 安裝依賴（Electron 45）
 npm start          # 開發模式啟動
-npm test           # 執行 40 項安全與清理行為測試
+npm test           # 執行 54 項安全與清理行為測試
 npm run pack       # 產生可攜式資料夾：dist\win-unpacked\ReleaseCache.exe
 npm run dist       # 同上（只產可攜式資料夾，不產安裝檔）
 ```
 
-需求：Windows 10/11 x64、Node.js 20+（僅開發、建置與 CLI 需要；可攜式成品的 GUI 不需要）。
+需求：Windows 10/11 x64、Node.js 20+（僅開發、建置、CLI 與本機介面需要；可攜式成品的 GUI 不需要）。
+
+## 本機瀏覽器介面（免 EDR 阻擋）
+
+封裝的 `ReleaseCache.exe` 可能被 SentinelOne 等 EDR 隔離。若不想依賴封裝執行檔，可直接用本機瀏覽器介面——只用 `node.exe`，不需要 Electron 或任何封裝 exe：
+
+```powershell
+# 在專案根目錄（已 git clone 並 npm install）
+.\cli\rc.ps1 ui
+```
+
+- 啟動後顯示含一次性存取權杖的網址（如 `http://127.0.0.1:43123/?token=abc...`）並自動開啟預設瀏覽器；`-NoOpen` 可只啟動服務不開啟瀏覽器。
+- 按 `Ctrl+C` 或關閉 PowerShell 視窗即停止服務；介面只存活於執行期間。
+- 需要管理員的項目（待命清單、Windows 暫存檔、Windows Update 快取）請改用 `.\cli\rc.ps1 -Admin ui`（會出現 UAC）。
+- 介面的「以管理員重新啟動」按鈕在瀏覽器版無法直接提權，會提示改用 `.\cli\rc.ps1 ui -Admin`。
+- 若介面開在 Chrome 等瀏覽器，該瀏覽器執行中時「瀏覽器快取」項目會被依政策停用；要清理瀏覽器快取請先關閉該瀏覽器，或改用 `.\cli\rc.ps1 clean -Ids browserCache -Yes`。
+
+本機介面安全機制：只監聽 `127.0.0.1`；每次啟動產生隨機存取權杖，API 需同時帶 Cookie 與 `X-RC-Token` 標頭，並檢查 `Host` 與 `Origin`，防範本機其他程式或網頁跨站呼叫。所有動作與 GUI 共用 `src/main` 的 `policy`／`actions`／`manifest`／`logger`，安全規則完全一致；操作結果寫入相同的審計日誌。
 
 ## PowerShell 命令列（CLI）
 
@@ -47,6 +64,7 @@ powershell -ExecutionPolicy Bypass -File .\cli\rc.ps1 scan
 
 | 指令 | 說明 |
 |---|---|
+| `ui` | 啟動本機瀏覽器操作介面（`-Port N`、`-NoOpen`；`-Admin` 以管理員身分啟動） |
 | `scan` | 掃描記憶體、磁碟、快取目標大小、瀏覽器狀態與可關閉的背景程序 |
 | `onekey` | 一鍵安全釋放：安全快取＋（選用 `-Trim`）記憶體修剪 |
 | `clean -Ids <清單>` | 清理指定快取目標代號（`userTemp`、`dns`、`thumbnails`、`winTemp`、`browserCache`、`windowsUpdate`）；不接受任意路徑 |
@@ -68,6 +86,8 @@ powershell -ExecutionPolicy Bypass -File .\cli\rc.ps1 scan
 | `-IncludeForeground` | `trim` 包含有可見視窗的程序（風險較高，會額外警告） |
 | `-MinWsMB <N>` | `trim` 的最小工作集門檻（預設 30 MB） |
 | `-Tail <N>` / `-Export [檔案]` / `-Path` | `logs` 顯示筆數／匯出今日日誌／顯示日誌資料夾 |
+| `-Port <N>` | `ui` 使用的本機連接埠（預設 0＝自動選擇） |
+| `-NoOpen` | `ui` 只啟動服務，不開啟瀏覽器 |
 
 安全與行為：
 
@@ -146,7 +166,8 @@ powershell -ExecutionPolicy Bypass -File .\cli\rc.ps1 scan
 ```
 cli/
   rc.ps1            PowerShell 命令檔（-Admin 提權、轉呼叫 rc.js）
-  rc.js             命令列主程式（重用 src/main 的 policy / actions / manifest / logger）
+  rc.js             命令列主程式（ui／scan／onekey／clean／trim／standby／kill／logs；重用 src/main 的 policy / actions / manifest / logger）
+  ui-server.js      本機瀏覽器介面伺服器（Node http，注入 renderer shim，提供 /api/* 與 SSE 日誌串流）
 src/
   main/
     index.js        Electron 主程序、視窗、IPC、審計日誌廣播
@@ -157,7 +178,7 @@ src/
     ps-runner.js    以 -EncodedCommand 執行 PowerShell，解析 ##LOG## / ##RESULT##
     logger.js       審計日誌
   preload/index.js  contextBridge 暴露的窄介面 window.rc
-  renderer/         index.html / styles.css / app.js（無框架、無外部資源）
+  renderer/         index.html / styles.css / app.js（無框架、無外部資源；瀏覽器版由 ui-server 注入 shim 提供 window.rc）
   ps/               common / scan / clean / kill / trim / standby
 test/               Node 內建 test runner 測試（npm test）
 test-support/       測試輔助（尋找 Windows 內建 GUI 程式）
@@ -180,7 +201,8 @@ test-support/       測試輔助（尋找 Windows 內建 GUI 程式）
 - **UAC 重新啟動流程**：非管理員封裝版點擊按鈕 → 出現 UAC → 提權後新實例啟動並記錄「掃描完成（管理員模式）」；從非管理員端終止該實例被拒（`Access is denied`），確認確實提權。提權失敗時 PowerShell 結束碼為 3（已實測）。
 - **P1 功能（2026-12-21）**：瀏覽器快取擴充 Brave / Opera / Vivaldi；記憶體修剪跳過有可見視窗程序（含 dry-run 預覽測試）；終止程序先嘗試正常關閉（`close-window`）；清理 manifest 寫入與路徑截斷。對應自動化測試皆通過。
 - **PowerShell CLI（2026-12-21）**：`rc.ps1 help`、`version`、`scan`（含 `-Json` 管線 `ConvertFrom-Json`）、`onekey -Preview`、`clean -Ids userTemp,dns -Preview`、`clean -Ids browserCache -Preview`（Chrome 執行中正確拒絕）、`trim -DryRun`、`standby -Preview`、`standby`（非管理員正確回報需管理員）、`logs -Tail` 皆符合預期；非互動環境未加 `-Yes` 時拒絕執行。`-Admin` 的 UAC 實際點擊與 CLI 的實際刪除／修剪／終止未在本機執行（避免動到使用者資料），但與 GUI 共用同一 `actions.js` 與 PowerShell 腳本，並由 `npm test` 的 CLI 測試涵蓋參數解析、目標／PID 守門與 fail-closed。
-- 自動化測試：`npm test` 40 項全數通過（見下節）。
+- **本機瀏覽器介面（ui 指令，2026-12-21）**：`rc.ps1 ui -NoOpen` 啟動後，`GET /` 無 Cookie 回 403、帶 Cookie 回 200 並含 shim、帶 token 回 302 並 Set-Cookie；`GET /__rc/shim.js` 需要 Cookie；`POST /api/*` 需要同時帶 Cookie 與 `X-RC-Token` 標頭，無效 Origin 回 403、無效 Content-Type 回 415；`/api/events` 回 `text/event-stream`；`ui -Admin` 直接執行 node 時回 2 並提示改用 `rc.ps1`。
+- 自動化測試：`npm test` 54 項全數通過（見下節）。
 - UI：淺色／深色模式、單欄（1024px）與雙欄（1360px）版面、空狀態皆以截圖確認（P1 文案更新後之 UI 截圖需於新電腦重新封裝後確認）。
 - 封裝：`npm run pack` 成功，`dist\win-unpacked\ReleaseCache.exe` 獨立啟動並完成掃描（P0-2 版本；P1 版本需於新電腦重新執行 `npm install && npm run pack` 產生）。
 
@@ -192,7 +214,7 @@ test-support/       測試輔助（尋找 Windows 內建 GUI 程式）
 npm test
 ```
 
-以 Node 內建 test runner 執行 40 項測試（約 30～45 秒），不需要管理員權限、不會動到真實快取：
+以 Node 內建 test runner 執行 40 項測試（約 30～55 秒），不需要管理員權限、不會動到真實快取：
 
 - **清理沙盒**：舊檔刪除、最近修改保留、junction 不跟隨、allowlist 外拒絕、禁止根目錄拒絕、glob 只比對單層、實際刪除路徑清單正確。
 - **終止程序守門**：exe 路徑不符、啟動時間不符、名稱不符一律拒絕；自身程序受保護；allowlist 外拒絕；通過驗證後才成功終止；有可見視窗的程序先嘗試正常關閉（`close-window`）。
@@ -202,6 +224,7 @@ npm test
 - **動作守門**：未知目標代號、standby 誤用清理入口、非管理員的需管理員項目，全部在啟動 PowerShell 前就被拒絕。
 - **提權命令**：單引號跳脫、封裝／開發模式的命令組裝、UAC 失敗時非 0 結束碼、不得使用 `detached`、spawn 錯誤回報。
 - **CLI**：參數解析（清單選項、旗標、別名與錯誤）、`oneKeyTargetIds` 與 GUI 一致、清理目標 policy 驗證與預覽排除、`kill` 只接受候選 PID、未知目標不執行也不寫 manifest、非互動未加 `-Yes` 拒絕執行、`rc.ps1 help` 可載入。
+- **本機瀏覽器介面（ui-server）**：`buildIndexHtml` 注入 shim 並放寬 `connect-src`、`buildShim` 包含所有 API 方法；無 Cookie 403、帶 token 302 並 Set-Cookie、帶 Cookie 200 HTML；`/__rc/shim.js` 需 Cookie；API 需 Cookie + `X-RC-Token` 雙重驗證，無效 Origin 403、無效 Content-Type 415；`/api/events` 回 `text/event-stream`；`export-log` 寫入指定 `documentsDir`；`ui -Admin` 回 2 並提示改用 `rc.ps1`；`ui -NoOpen` 從 stdout 取得 URL 並驗證 403/200/302。
 
 測試與實測過程中實際抓到並修正的問題：`synTP*` 模式未轉小寫導致永不生效、`classifyProcess` 未擋 `C:\Windows\` 路徑、清理瀏覽器快取只依賴過期掃描結果、**`detached: true` 的 PowerShell 執行 `Start-Process -Verb RunAs` 會靜默失敗**（不顯示 UAC、exit 0、不啟動任何程式；改為非 detached 並由 App 等待 PowerShell 回報 UAC 結果）、以及測試中發現 `trim.ps1` 的門檻需由 spec 傳入才能穩定涵蓋低工作集程序。
 
@@ -219,4 +242,5 @@ npm test
 - 「有可見視窗」以列舉可見頂層視窗判斷，因此最小化視窗也會被視為前景而跳過（保守策略）；沒有可見視窗的背景程序仍會被修剪。若列舉失敗，記憶體修剪會取消而不會冒險處理前景程序。
 - 未設定自訂應用圖示（使用 Electron 預設圖示）、未做程式碼簽章；在啟用 EDR／防毒的電腦上可能被攔截或隔離。
 - CLI 需要 Node.js，且只隨原始碼提供，不包含在 `dist\win-unpacked\` 可攜式資料夾內；`-Admin` 的 UAC 提權流程沿用 PowerShell `Start-Process -Verb RunAs`，未在 CLI 上手動按過 UAC 的「是／取消」（GUI 提權流程已另行實測）。CLI 的實際刪除／修剪／終止未在本機執行，僅驗證預覽、dry-run、拒絕路徑與 fail-closed。
+- 本機瀏覽器介面（`ui`）的「以管理員重新啟動」按鈕在瀏覽器版無法直接提權，會提示改用 `rc.ps1 ui -Admin`；介面的實際刪除／修剪／終止未在本機執行（避免動到使用者資料），但與 CLI 共用同一 `actions.js` 與 PowerShell 腳本，並由 `ui-server` 測試涵蓋 API 守門與 fail-closed。
 - 只支援 Windows 10/11 x64。

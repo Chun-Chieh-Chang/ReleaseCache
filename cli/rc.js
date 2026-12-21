@@ -9,11 +9,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const actions = require('../src/main/actions');
 const policy = require('../src/main/policy');
 const { AuditLogger } = require('../src/main/logger');
 const { writeManifest } = require('../src/main/manifest');
+const { startUiServer } = require('./ui-server');
 const pkg = require('../package.json');
 
 const APP_NAME = 'ReleaseCache';
@@ -35,9 +36,9 @@ class UsageError extends Error {}
  * 參數解析
  * ------------------------------------------------------------------ */
 
-const BOOL_OPTIONS = ['json', 'yes', 'preview', 'trim', 'dryrun', 'includeforeground', 'lowrisk', 'path', 'help', 'version'];
+const BOOL_OPTIONS = ['json', 'yes', 'preview', 'trim', 'dryrun', 'includeforeground', 'lowrisk', 'path', 'noopen', 'admin', 'help', 'version'];
 const LIST_OPTIONS = ['ids', 'pids'];
-const VALUE_OPTIONS = ['tail', 'minws'];
+const VALUE_OPTIONS = ['tail', 'minws', 'port'];
 
 function normKey(key) {
   const lower = String(key).replace(/^[-/]+/, '').toLowerCase();
@@ -49,6 +50,9 @@ function normKey(key) {
     'dry-run': 'dryrun',
     'low-risk': 'lowrisk',
     'include-foreground': 'includeforeground',
+    'no-open': 'noopen',
+    'no-browser': 'noopen',
+    nobrowser: 'noopen',
     y: 'yes',
     h: 'help',
     '?': 'help',
@@ -69,12 +73,15 @@ function parseArgs(argv) {
     includeforeground: false,
     lowrisk: false,
     path: false,
+    noopen: false,
+    admin: false,
     help: false,
     version: false,
     ids: [],
     pids: [],
     tail: null,
     minws: null,
+    port: null,
     export: null,
     exportRequested: false,
   };
@@ -125,6 +132,10 @@ function parseArgs(argv) {
           const n = Number(value);
           if (!Number.isInteger(n) || n < 1) throw new UsageError('選項 -Tail 需要正整數');
           options.tail = n;
+        } else if (key === 'port') {
+          const n = Number(value);
+          if (!Number.isInteger(n) || n < 0 || n > 65535) throw new UsageError('選項 -Port 需要 0–65535 的整數（0 表示自動選擇）');
+          options.port = n;
         } else {
           const n = Number(value);
           if (!Number.isInteger(n) || n < 0 || n > 100000) throw new UsageError('選項 -MinWsMB 需要 0 以上的整數');
@@ -176,7 +187,7 @@ function parseArgs(argv) {
 
 function rejectUnsupported(command, options, allowed) {
   const allowedSet = new Set(allowed);
-  for (const key of ['json', 'yes', 'preview', 'trim', 'dryrun', 'includeforeground', 'lowrisk', 'path']) {
+  for (const key of ['json', 'yes', 'preview', 'trim', 'dryrun', 'includeforeground', 'lowrisk', 'path', 'noopen', 'admin']) {
     if (options[key] && !allowedSet.has(key)) throw new UsageError(`${command} 不支援選項 -${key}`);
   }
   if (options.ids.length && !allowedSet.has('ids')) throw new UsageError(`${command} 不支援選項 -Ids`);
@@ -184,6 +195,7 @@ function rejectUnsupported(command, options, allowed) {
   if (options.exportRequested && !allowedSet.has('export')) throw new UsageError(`${command} 不支援選項 -Export`);
   if (options.tail !== null && !allowedSet.has('tail')) throw new UsageError(`${command} 不支援選項 -Tail`);
   if (options.minws !== null && !allowedSet.has('minws')) throw new UsageError(`${command} 不支援選項 -MinWsMB`);
+  if (options.port !== null && !allowedSet.has('port')) throw new UsageError(`${command} 不支援選項 -Port`);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1030,6 +1042,65 @@ function runLogs(options, ctx) {
 }
 
 /* ------------------------------------------------------------------ *
+ * ui（本機瀏覽器介面）
+ * ------------------------------------------------------------------ */
+
+function openInBrowser(url) {
+  try {
+    if (process.platform === 'win32') {
+      const child = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on('error', () => {});
+      child.unref();
+    } else if (process.platform === 'darwin') {
+      const child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    } else {
+      const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    }
+  } catch { /* ignore */ }
+}
+
+async function runUi(options, ctx) {
+  if (options.admin) {
+    writeErr('錯誤：-Admin 需透過 PowerShell 命令檔處理 UAC；請執行 .\\cli\\rc.ps1 ui -Admin（或 .\\cli\\rc.ps1 -Admin ui）。');
+    return 2;
+  }
+  const port = options.port === null ? 0 : options.port;
+  let started;
+  try {
+    started = await startUiServer({ logDir: ctx.logDir, port });
+  } catch (err) {
+    if (err && err.code === 'EADDRINUSE') {
+      writeErr(`錯誤：連接埠 ${port} 已被使用，請改用其他 -Port，或省略 -Port 由系統自動選擇。`);
+    } else {
+      writeErr('錯誤：無法啟動本機介面：' + (err && err.message ? err.message : err));
+    }
+    return 1;
+  }
+  writeLine(`ReleaseCache 本機介面已啟動：${started.url}`);
+  writeLine('此網址包含一次性存取權杖，僅限本機使用；按 Ctrl+C 結束（關閉此視窗即停止服務）。');
+  if (!options.noopen) {
+    openInBrowser(started.url);
+    writeLine('已嘗試以預設瀏覽器開啟；若沒有自動開啟，請複製上方網址到瀏覽器。');
+  }
+  await new Promise((resolve) => {
+    let stopping = false;
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      started.close().then(resolve, resolve);
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    started.server.once('close', resolve);
+  });
+  return 0;
+}
+
+/* ------------------------------------------------------------------ *
  * 說明
  * ------------------------------------------------------------------ */
 
@@ -1041,6 +1112,7 @@ function printHelp() {
   .\\cli\\rc.ps1 <指令> [選項]
 
 指令：
+  ui                  開啟本機瀏覽器操作介面（不需 Electron 或 ReleaseCache.exe）
   scan                掃描記憶體、磁碟、快取目標與可關閉的背景程序
   onekey              一鍵安全釋放（安全快取；-Trim 可同時修剪記憶體）
   clean -Ids <清單>   清理指定快取目標（只接受 policy 定義的代號）
@@ -1061,10 +1133,16 @@ function printHelp() {
   -MinWsMB <N>        trim 的最小工作集門檻（預設 30 MB）
   -Json               輸出 JSON 到 stdout（PS 日誌改到 stderr）
   -Admin              以管理員身分重新啟動（會出現 UAC；可放在指令前後）
+  -Port <N>           ui 使用的本機連接埠（預設 0＝自動選擇；佔用時會報錯）
+  -NoOpen             ui 只啟動本機伺服器，不開啟瀏覽器
   -Tail <N>           logs 顯示最近 N 筆（預設 20）
   -Export [檔案]      logs 匯出今日日誌（未指定檔案時存到文件資料夾）
 
 範例：
+  .\\cli\\rc.ps1 ui
+  .\\cli\\rc.ps1 ui -Port 43100
+  .\\cli\\rc.ps1 ui -NoOpen
+  .\\cli\\rc.ps1 -Admin ui
   .\\cli\\rc.ps1 scan
   .\\cli\\rc.ps1 onekey -Preview
   .\\cli\\rc.ps1 onekey -Yes
@@ -1078,6 +1156,18 @@ function printHelp() {
   .\\cli\\rc.ps1 -Admin standby -Yes
   .\\cli\\rc.ps1 logs -Tail 50
   .\\cli\\rc.ps1 logs -Export .\\ReleaseCache-audit.log
+
+本機瀏覽器介面（ui）：
+  * 只監聽 127.0.0.1，每次啟動產生一次性存取權杖，並檢查 Host 與 Origin，
+    防範本機其他程式或網頁跨站呼叫；API 需同時帶 Cookie 與 X-RC-Token 標頭。
+  * 所有動作仍與 GUI 共用 src/main 的 policy／actions／manifest／logger，
+    安全規則完全一致；操作結果寫入相同的審計日誌與 manifest。
+  * 介面的「以管理員重新啟動」按鈕在瀏覽器版無法直接提權，會提示改用
+    .\\cli\\rc.ps1 ui -Admin（會出現 UAC）。
+  * 若介面開在 Chrome 等瀏覽器，該瀏覽器執行中時「瀏覽器快取」項目會被
+    依政策停用（與 GUI 行為一致）；要清理瀏覽器快取，請先關閉瀏覽器，
+    或改用 clean -Ids browserCache。
+  * 結束：在 PowerShell 視窗按 Ctrl+C，或關閉該視窗；服務只存活於執行期間。
 
 安全：
   * 清理只接受 policy.js 定義的目標代號，不接受任意路徑。
@@ -1118,6 +1208,10 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (cmd === 'ui') {
+      rejectUnsupported(cmd, options, ['port', 'noopen', 'admin']);
+      return await runUi(options, createContext(options, { withLogger: false }));
+    }
     if (cmd === 'scan') {
       rejectUnsupported(cmd, options, ['json']);
       return await runScan(options, createContext(options));
@@ -1177,4 +1271,6 @@ module.exports = {
   fmtBytes,
   fmtMB,
   main,
+  runUi,
+  openInBrowser,
 };
