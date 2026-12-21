@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReleaseCache — 快取與記憶體釋放</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="busy-bar" id="busy-bar" hidden aria-hidden="true"></div>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4 L26 9.5 V19 L16 24.5 L6 19 V9.5 Z"></path>
+            <path d="M6 9.5 L16 15 L26 9.5"></path>
+            <path d="M16 15 V24.5"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>ReleaseCache</h1>
+          <p class="tagline">一鍵釋放快取與記憶體 — 先預覽、再確認、全程留痕</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="elevation-badge" class="pill pill-neutral" role="status">檢查權限中…</span>
+        <button id="btn-admin" class="btn btn-ghost" type="button" hidden>以管理員重新啟動</button>
+        <button id="btn-scan" class="btn btn-secondary" type="button">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"></path><path d="M16.5 3.5v3.2h-3.2"></path></svg>
+          重新掃描
+        </button>
+      </div>
+    </header>
+
+    <section class="safety-strip card" aria-label="安全機制">
+      <div class="safety-item">
+        <span class="safety-dot safe" aria-hidden="true"></span>
+        <div><strong>保護清單優先</strong><span>系統、安全軟體、瀏覽器、通訊與同步程式一律不可選</span></div>
+      </div>
+      <div class="safety-item">
+        <span class="safety-dot info" aria-hidden="true"></span>
+        <div><strong>執行前預覽</strong><span>每次動作都先列出確切項目、大小與風險等級</span></div>
+      </div>
+      <div class="safety-item">
+        <span class="safety-dot safe" aria-hidden="true"></span>
+        <div><strong>不強刪、不越界</strong><span>只刪白名單目錄內的檔案，鎖定中與剛修改的檔案自動保留</span></div>
+      </div>
+      <div class="safety-item">
+        <span class="safety-dot info" aria-hidden="true"></span>
+        <div><strong>審計日誌</strong><span>所有掃描、清理與終止動作都寫入本機日誌並可匯出</span></div>
+      </div>
+    </section>
+
+    <main class="grid">
+      <!-- 記憶體 -->
+      <section class="card span-7" aria-labelledby="h-memory">
+        <div class="card-head">
+          <div>
+            <h2 id="h-memory">記憶體</h2>
+            <p class="card-sub" id="mem-sub">讀取中…</p>
+          </div>
+          <div class="mem-headline">
+            <span class="mem-avail" id="mem-avail">—</span>
+            <span class="mem-avail-unit">可用</span>
+          </div>
+        </div>
+
+        <div class="mem-bar" role="img" aria-label="記憶體使用比例">
+          <div class="mem-seg seg-used" id="mem-bar-used"></div>
+          <div class="mem-seg seg-standby" id="mem-bar-standby"></div>
+          <div class="mem-seg seg-free" id="mem-bar-free"></div>
+        </div>
+        <div class="legend">
+          <span><i class="swatch seg-used"></i>使用中 <b id="mem-used">—</b></span>
+          <span><i class="swatch seg-standby"></i>待命快取 <b id="mem-standby">—</b></span>
+          <span><i class="swatch seg-free"></i>閒置 <b id="mem-free">—</b></span>
+        </div>
+
+        <dl class="stat-row">
+          <div><dt>記憶體總計</dt><dd id="mem-total">—</dd></div>
+          <div><dt>已認可 / 上限</dt><dd id="mem-commit">—</dd></div>
+          <div><dt>系統磁碟</dt><dd id="mem-volume">—</dd></div>
+        </dl>
+
+        <div class="action-row">
+          <button id="btn-trim" class="btn btn-secondary" type="button" disabled>手動修剪記憶體</button>
+          <p class="hint warn-hint">
+            修剪只處理背景程序，有可見視窗的程序（含前景應用程式與瀏覽器）會自動跳過。工作集頁面會被移到分頁檔：可用記憶體數字會上升，但接下來可能短暫卡頓、磁碟讀取增加。只在記憶體吃緊時使用。
+          </p>
+        </div>
+      </section>
+
+      <!-- 一鍵 -->
+      <section class="card span-5 onekey" aria-labelledby="h-onekey">
+        <div class="card-head">
+          <div>
+            <h2 id="h-onekey">一鍵安全釋放</h2>
+            <p class="card-sub">只執行「安全」層級的快取清理，不關閉任何程式。</p>
+          </div>
+        </div>
+        <ul class="onekey-list" id="onekey-list">
+          <li>使用者暫存檔（保留最近 10 分鐘修改的檔案）</li>
+          <li>DNS 解析快取</li>
+          <li>縮圖與圖示快取</li>
+          <li id="onekey-wintemp">Windows 暫存檔（需管理員）</li>
+        </ul>
+        <label class="toggle">
+          <input type="checkbox" id="opt-trim">
+          <span class="toggle-track" aria-hidden="true"></span>
+          <span class="toggle-text">同時修剪記憶體工作集<small>只修剪背景程序，可能造成短暫卡頓</small></span>
+        </label>
+        <button id="btn-onekey" class="btn btn-primary btn-lg" type="button" disabled>
+          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 2.5 4 11.2h5.2L8.6 17.5 16 8.8h-5.3z"></path></svg>
+          一鍵安全釋放
+        </button>
+        <p class="hint" id="onekey-summary">正在掃描可清理的項目…</p>
+      </section>
+
+      <!-- 快取 -->
+      <section class="card span-12" aria-labelledby="h-cache">
+        <div class="card-head">
+          <div>
+            <h2 id="h-cache">快取與磁碟清理</h2>
+            <p class="card-sub">依風險分級勾選；「注意」與「進階」項目預設不勾選，且需要管理員權限的項目在非管理員模式下會停用。</p>
+          </div>
+          <div class="cache-total">
+            <span>已選 <b id="cache-selected">0</b> 項，預估可釋放</span>
+            <strong id="cache-total">0 MB</strong>
+          </div>
+        </div>
+        <ul class="target-list" id="cache-list" aria-live="polite"></ul>
+        <div class="action-row end">
+          <button id="btn-clean" class="btn btn-primary" type="button" disabled>清理所選項目</button>
+        </div>
+      </section>
+
+      <!-- 背景程序 -->
+      <section class="card span-12" aria-labelledby="h-proc">
+        <div class="card-head">
+          <div>
+            <h2 id="h-proc">背景程序</h2>
+            <p class="card-sub">只列出「使用者安裝、沒有前景視窗、不在保護清單」的程序，預設不勾選任何項目。關閉時會先嘗試正常關閉視窗，2.5 秒內未結束才強制終止，可能造成未儲存的資料遺失。</p>
+          </div>
+          <div class="proc-tools">
+            <button id="btn-lowonly" class="btn btn-ghost btn-sm" type="button">只勾選低風險</button>
+            <button id="btn-proc-refresh" class="btn btn-ghost btn-sm" type="button">重新整理</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="proc-table">
+            <thead>
+              <tr>
+                <th class="col-check"><span class="sr-only">選取</span></th>
+                <th>程序</th>
+                <th class="col-num">記憶體</th>
+                <th class="col-num">執行時間</th>
+                <th class="col-risk">風險</th>
+                <th>說明</th>
+              </tr>
+            </thead>
+            <tbody id="proc-body"></tbody>
+          </table>
+          <div class="empty" id="proc-empty" hidden>
+            <strong>目前沒有可安全關閉的背景程序</strong>
+            <span>系統程序、安全軟體、瀏覽器、通訊、同步、開發工具與硬體輔助程式都不會出現在這裡。</span>
+          </div>
+        </div>
+        <div class="action-row end">
+          <span class="selection-note" id="proc-selected">已選 0 個，約 0 MB</span>
+          <button id="btn-kill" class="btn btn-danger" type="button" disabled>關閉勾選的程序</button>
+        </div>
+      </section>
+
+      <!-- 日誌 -->
+      <section class="card span-12" aria-labelledby="h-log">
+        <div class="card-head">
+          <div>
+            <h2 id="h-log">活動與審計日誌</h2>
+            <p class="card-sub" id="log-sub">本次工作階段的動作紀錄；完整日誌存於使用者資料夾。</p>
+          </div>
+          <div class="proc-tools">
+            <button id="btn-open-log" class="btn btn-ghost btn-sm" type="button">開啟日誌資料夾</button>
+            <button id="btn-export" class="btn btn-ghost btn-sm" type="button">匯出日誌</button>
+          </div>
+        </div>
+        <ol class="log-list" id="log-list" aria-live="polite"></ol>
+      </section>
+    </main>
+
+    <footer class="footnote">
+      <span>ReleaseCache 不會修改登錄檔、分頁檔或系統服務設定；所有動作只影響使用者可安全重建的快取與你明確勾選的程序。</span>
+    </footer>
+  </div>
+
+  <!-- 確認對話框 -->
+  <div class="modal-backdrop" id="modal-root" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-summary">
+      <div class="modal-head">
+        <div>
+          <h3 id="modal-title">確認執行</h3>
+          <p id="modal-summary" class="modal-summary"></p>
+        </div>
+        <button class="icon-btn" id="modal-close" type="button" aria-label="關閉">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"></path></svg>
+        </button>
+      </div>
+      <ul class="modal-items" id="modal-items"></ul>
+      <div class="modal-warnings" id="modal-warnings" hidden></div>
+      <label class="ack" id="modal-ack-wrap" hidden>
+        <input type="checkbox" id="modal-ack">
+        <span>我已了解上述風險，並確認要執行這次動作</span>
+      </label>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="modal-cancel" type="button">取消</button>
+        <button class="btn btn-primary" id="modal-confirm" type="button" disabled>確認執行</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-root" id="toast-root" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

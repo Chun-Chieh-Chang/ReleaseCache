@@ -1,0 +1,42 @@
+{
+  "name": "release-cache",
+  "productName": "ReleaseCache",
+  "version": "1.0.0",
+  "description": "一鍵釋放本機快取與記憶體空間，並關閉可安全結束的背景程序（風險分級 + 執行前預覽）",
+  "main": "src/main/index.js",
+  "author": "ReleaseCache",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.local.releasecache",
+    "productName": "ReleaseCache",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker"
+    }
+  }
+}
